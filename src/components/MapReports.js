@@ -7,11 +7,26 @@ import quakeX from '../img/quake64.png';
 import { withRouter } from 'react-router-dom';
 import plateData from '../data/tectonic-plates.json';
 
+const DEFAULT_MAP_CENTER = { lat: 24.6405, lng: -93.9520 };
+
+function resolveSafeCenter(...candidates) {
+  for (const target of candidates) {
+    if (target && target.lat !== undefined && target.lng !== undefined) {
+      const safeLat = parseFloat(target.lat);
+      const safeLng = parseFloat(target.lng);
+      if (!isNaN(safeLat) && !isNaN(safeLng)) {
+        return { lat: safeLat, lng: safeLng };
+      }
+    }
+  }
+  return DEFAULT_MAP_CENTER;
+}
+
 export class MapReports extends Component {
   state = {
-    centerGPS: this.props.gps,
+    centerGPS: resolveSafeCenter(this.props.centerGPS, this.props.gps),
     filterReports: [],
-    recenterGPS: null,
+    recenterGPS: resolveSafeCenter(this.props.centerGPS, this.props.gps),
     qMarker: null,
     showInfo: false,
     quakePl: "",
@@ -20,21 +35,24 @@ export class MapReports extends Component {
     quakeAlert: "",
     quakeLink: "",
     quakeDepth: "",
+    quakeDistance: null,
+    nearestFaultDistance: null,
+    nearestFaultPath: null,
+    quakeFeltCount: 0,
+    quakeTsunamiFlag: 0,
     staticRenderTime: Date.now()
   };
 
   componentDidMount() {
     this._isMounted = true;
-    this.setState({
-      centerGPS: this.props.centerGPS || this.props.gps
-    });
   }
 
   componentDidUpdate(prevProps) {
     if (prevProps.centerGPS !== this.props.centerGPS && this.props.centerGPS) {
+      const nextCenter = resolveSafeCenter(this.props.centerGPS, this.props.gps);
       this.setState({
-        centerGPS: this.props.centerGPS,
-        recenterGPS: this.props.centerGPS
+        centerGPS: nextCenter,
+        recenterGPS: nextCenter
       });
     }
   }
@@ -53,13 +71,13 @@ export class MapReports extends Component {
       .then(quakeResp => {
         if (!this._isMounted) return;
 
-        const epicenterLng = quake.geometry.coordinates[0];
-        const epicenterLat = quake.geometry.coordinates[1];
+        const epicenterLng = parseFloat(quake.geometry.coordinates[0]);
+        const epicenterLat = parseFloat(quake.geometry.coordinates[1]);
         const userLat = this.state.centerGPS?.lat;
         const userLng = this.state.centerGPS?.lng;
 
         let distanceFromHome = null;
-        if (userLat && userLng) {
+        if (userLat && userLng && !isNaN(epicenterLat) && !isNaN(epicenterLng)) {
           distanceFromHome = this.calculateDistance(
             userLat,
             userLng,
@@ -83,16 +101,12 @@ export class MapReports extends Component {
           nearestFaultPath: faultData.path,
           quakeFeltCount: quakeResp.properties.felt,
           quakeTsunamiFlag: quakeResp.properties.tsunami,
-          recenterGPS: { lat: epicenterLat, lng: epicenterLng }
+          recenterGPS: !isNaN(epicenterLat) && !isNaN(epicenterLng)
+            ? { lat: epicenterLat, lng: epicenterLng }
+            : this.state.recenterGPS
         });
       })
       .catch(err => console.error("Error fetching detail:", err));
-  };
-
-  onMapDragEnd = () => {
-    if (this.state.recenterGPS !== null) {
-      this.setState({ recenterGPS: null });
-    }
   };
 
   onMapClick = () => {
@@ -185,26 +199,13 @@ export class MapReports extends Component {
     };
   };
 
-  getSafeCenter = () => {
-    const target = this.state.recenterGPS || this.props.gps;
-    if (target && target.lat !== undefined && target.lng !== undefined) {
-      const safeLat = parseFloat(target.lat);
-      const safeLng = parseFloat(target.lng);
-      if (!isNaN(safeLat) && !isNaN(safeLng)) {
-        return { lat: safeLat, lng: safeLng };
-      }
-    }
-    return { lat: 24.6405, lng: -93.9520 };
-  };
-
   render() {
     return (
       <GoogleMap
         google={this.props.google}
         zoom={3}
-        initialCenter={this.getSafeCenter()}
+        initialCenter={this.state.recenterGPS}
         center={this.state.recenterGPS}
-        onDragend={this.onMapDragEnd}
         onClick={this.onMapClick}
       >
         {this.props.reports.map((r, index) => {
