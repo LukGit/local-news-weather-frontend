@@ -111,3 +111,42 @@ export function buildTaperedSwathPolygon(slicePoints, widthYd, totalTrackPoints)
 
   return leftEdge.concat(rightEdge.reverse());
 }
+
+export function getAnimatedTornadoURI(color = '#dc2626') {
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+      <!-- Upper funnel cap -->
+      <ellipse cx="24" cy="8" rx="17" ry="4.5" fill="#334155" opacity="0.9">
+        <animate attributeName="rx" values="17;18.5;17" dur="0.9s" repeatCount="indefinite" />
+      </ellipse>
+
+      <!-- Swirling upper-mid vortex -->
+      <ellipse cx="24" cy="15" rx="13" ry="3.8" fill="#475569" opacity="0.92">
+        <animateTransform attributeName="transform" type="translate" values="-1.5 0; 1.5 0; -1.5 0" dur="0.55s" repeatCount="indefinite" />
+      </ellipse>
+
+      <!-- Mid funnel -->
+      <ellipse cx="24" cy="22.5" rx="9.5" ry="3.2" fill="${color}" opacity="0.9">
+        <animateTransform attributeName="transform" type="translate" values="1.5 0; -1.5 0; 1.5 0" dur="0.45s" repeatCount="indefinite" />
+      </ellipse>
+
+      <!-- Lower funnel -->
+      <ellipse cx="24" cy="30" rx="6.2" ry="2.6" fill="#334155" opacity="0.95">
+        <animateTransform attributeName="transform" type="translate" values="-1.2 0; 1.2 0; -1.2 0" dur="0.4s" repeatCount="indefinite" />
+      </ellipse>
+
+      <!-- Narrow touchdown tip -->
+      <ellipse cx="24" cy="37" rx="3.4" ry="2" fill="${color}">
+        <animateTransform attributeName="transform" type="translate" values="1 0; -1 0; 1 0" dur="0.35s" repeatCount="indefinite" />
+      </ellipse>
+
+      <!-- Rotating ground debris ring at touchdown anchor (24, 45) -->
+      <ellipse cx="24" cy="44.5" rx="8" ry="2.5" fill="none" stroke="${color}" stroke-width="1.6" stroke-dasharray="4 3">
+        <animateTransform attributeName="transform" type="rotate" from="0 24 44.5" to="360 24 44.5" dur="0.75s" repeatCount="indefinite" />
+      </ellipse>
+      <circle cx="24" cy="45" r="2" fill="#1e293b" />
+    </svg>
+  `.trim();
+
+  return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
+}

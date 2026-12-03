@@ -67,7 +67,7 @@ const TAB_CONFIGS = {
       'Temporal Decay (NWS): US warning icons progressively fade in opacity based on age (up to 24 hours).',
       'Active-Only Polygons: Selecting a marker auto-zooms the map to level 9 and renders the precise impact boundary for that specific event.',
       'NWS Polygon Colors: Red boundaries indicate Flash Flood Warnings; blue indicates standard Flood Warnings/Advisories.',
-      'USGS Stream Gauges: Selecting a standard US Flood Warning renders interactive waterdrop markers representing real-time local gauge data.',
+      'USGS Stream Gauges: Selecting a standard US Flood Warning renders interactive water gauge markers representing real-time local gauge data.',
       'Data Disclaimer: Main-stem gauges on massive waterways (e.g., the Mississippi and Ohio Rivers) are physically managed by the US Army Corps of Engineers and do not broadcast via this USGS instantaneous network.'
     ]
   }

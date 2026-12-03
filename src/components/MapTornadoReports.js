@@ -8,9 +8,12 @@ import {
   InfoWindow
 } from 'google-maps-react';
 import { withRouter } from 'react-router-dom';
-import tornadoS from '../img/tornado30.png';
-import warningS from '../img/warning16.png';
-import { densifyPath, buildTaperedSwathPolygon } from '../utils/tornadoSwath';
+import {
+  densifyPath,
+  buildTaperedSwathPolygon,
+  getAnimatedTornadoURI
+} from '../utils/tornadoSwath';
+import { getAnimatedTornadoWarningIcon } from '../utils/warningIcons';
 
 const EF_STYLES = {
   EF0: { color: '#38bdf8', radius: 5, zIndex: 10 },
@@ -23,6 +26,7 @@ const EF_STYLES = {
 };
 
 const US_NATIONAL_CENTER = { lat: 39.5, lng: -98.35 };
+const LIFTOFF_FADE_STEPS = 36; // 14 ticks * 55ms (~770ms) smooth fade at lift-off
 
 class MapTornadoReports extends Component {
   state = {
@@ -35,8 +39,12 @@ class MapTornadoReports extends Component {
     isLoadingTrack: false,
     activeReplayStorm: null,
     replayStepIndex: 0,
+    liftoffFadeStep: 0,
+    vortexOpacity: 1,
     isReplaying: false
   };
+
+  vortexMarkerRef = null;
 
   componentDidMount() {
     this._isMounted = true;
@@ -66,6 +74,8 @@ class MapTornadoReports extends Component {
         activeReplayStorm: null,
         isReplaying: false,
         replayStepIndex: 0,
+        liftoffFadeStep: 0,
+        vortexOpacity: 1,
         recenterGPS: this.props.isHistoryMode ? { ...US_NATIONAL_CENTER } : null,
         currentZoom: this.props.isHistoryMode ? 4 : 5
       });
@@ -80,7 +90,9 @@ class MapTornadoReports extends Component {
         selectedReport: null,
         activeReplayStorm: null,
         isReplaying: false,
-        replayStepIndex: 0
+        replayStepIndex: 0,
+        liftoffFadeStep: 0,
+        vortexOpacity: 1
       });
     } else if (prevProps.resetTrigger !== this.props.resetTrigger) {
       this.clearReplayAnimation();
@@ -91,6 +103,8 @@ class MapTornadoReports extends Component {
         activeReplayStorm: null,
         isReplaying: false,
         replayStepIndex: 0,
+        liftoffFadeStep: 0,
+        vortexOpacity: 1,
         recenterGPS: { ...US_NATIONAL_CENTER },
         currentZoom: 4
       });
@@ -118,6 +132,12 @@ class MapTornadoReports extends Component {
     if (this.replayInterval) {
       clearInterval(this.replayInterval);
       this.replayInterval = null;
+    }
+  };
+
+  syncVortexMarkerOpacity = (opacity) => {
+    if (this.vortexMarkerRef && this.vortexMarkerRef.marker) {
+      this.vortexMarkerRef.marker.setOpacity(opacity);
     }
   };
 
@@ -190,6 +210,8 @@ class MapTornadoReports extends Component {
       activeReplayStorm: null,
       isReplaying: false,
       replayStepIndex: 0,
+      liftoffFadeStep: 0,
+      vortexOpacity: 1,
       recenterGPS: props.position,
       currentZoom:
         shouldAutoZoom && this.state.currentZoom < 9 ? 9 : this.state.currentZoom
@@ -299,9 +321,12 @@ class MapTornadoReports extends Component {
             isLoadingTrack: false,
             activeReplayStorm: replayStorm,
             replayStepIndex: 0,
+            liftoffFadeStep: 0,
+            vortexOpacity: 1,
             isReplaying: false
           },
           () => {
+            this.syncVortexMarkerOpacity(1);
             this.frameStormBounds(
               ghostSwath.length > 0 ? ghostSwath : densified
             );
@@ -336,7 +361,15 @@ class MapTornadoReports extends Component {
 
       this.replayStartTimeout = setTimeout(() => {
         if (!this._isMounted) return;
-        this.setState({ isReplaying: true, replayStepIndex: 1 });
+        this.setState(
+          {
+            isReplaying: true,
+            replayStepIndex: 1,
+            liftoffFadeStep: 0,
+            vortexOpacity: 1
+          },
+          () => this.syncVortexMarkerOpacity(1)
+        );
         this.startSwathPlayback(totalSteps);
       }, beatMs);
     };
@@ -345,11 +378,10 @@ class MapTornadoReports extends Component {
       this.idleListener = google.maps.event.addListenerOnce(
         this.mapInstance,
         'idle',
-        () => launchWithBeat(1200) // adjust start playback timing here
+        () => launchWithBeat(1500) // adjust start playback timing here
       );
     }
 
-    // Fallback in case the map was already framed and 'idle' does not re-fire
     this.replayFallbackTimeout = setTimeout(() => launchWithBeat(0), 1300);
   };
 
@@ -361,17 +393,44 @@ class MapTornadoReports extends Component {
         return;
       }
 
-      this.setState(prevState => {
-        const nextStep = prevState.replayStepIndex + 1;
-        if (nextStep >= totalSteps) {
-          this.clearReplayAnimation();
+      this.setState(
+        prevState => {
+          // Phase 1: Advance along the surveyed swath path to the lift-off point
+          if (prevState.replayStepIndex < totalSteps - 1) {
+            return {
+              replayStepIndex: prevState.replayStepIndex + 1,
+              liftoffFadeStep: 0,
+              vortexOpacity: 1
+            };
+          }
+
+          // Phase 2: Gradually fade the vortex to 0% opacity at lift-off
+          const nextFadeStep = prevState.liftoffFadeStep + 1;
+          const nextOpacity = Math.max(
+            0,
+            Number((1 - nextFadeStep / LIFTOFF_FADE_STEPS).toFixed(3))
+          );
+
+          if (nextFadeStep >= LIFTOFF_FADE_STEPS) {
+            this.clearReplayAnimation();
+            return {
+              replayStepIndex: totalSteps - 1,
+              liftoffFadeStep: LIFTOFF_FADE_STEPS,
+              vortexOpacity: 0,
+              isReplaying: false
+            };
+          }
+
           return {
             replayStepIndex: totalSteps - 1,
-            isReplaying: false
+            liftoffFadeStep: nextFadeStep,
+            vortexOpacity: nextOpacity
           };
+        },
+        () => {
+          this.syncVortexMarkerOpacity(this.state.vortexOpacity);
         }
-        return { replayStepIndex: nextStep };
-      });
+      );
     }, 55);
   };
 
@@ -391,7 +450,8 @@ class MapTornadoReports extends Component {
       touchdowns,
       selectedReport,
       activeReplayStorm,
-      replayStepIndex
+      replayStepIndex,
+      vortexOpacity
     } = this.state;
     const { t_reports, hist_tornadoes, isHistoryMode, google, gps } = this.props;
 
@@ -442,7 +502,7 @@ class MapTornadoReports extends Component {
         onClick={this.onMapClick}
         style={{ width: '100%', height: '100%' }}
       >
-        {/* 1. National View (< 9 Zoom): Live Warning Centroid Markers */}
+        {/* 1. National View (< 9 Zoom): Trembling Inverted Warning Triangles */}
         {!isHistoryMode && !showDetailedPolygons && t_reports && t_reports.map((report, idx) => {
           const coords = report.geometry && report.geometry.coordinates;
           if (!coords) return null;
@@ -450,15 +510,23 @@ class MapTornadoReports extends Component {
           if (!center) return null;
           const eventType = report.properties.event || 'Tornado Threat';
           const timestamp = report.properties?.sent || report.properties?.effective;
-          const markerOpacity = get24HourOpacity(timestamp, 0.20);
+          const markerOpacity = get24HourOpacity(timestamp, 0.30);
+
+          const isWatch = eventType.toLowerCase().includes('watch');
+          const tornadoWarningIcon = getAnimatedTornadoWarningIcon(isWatch, google);
 
           return (
             <Marker
               key={`centroid-${idx}`}
               position={center}
               title={report.properties.areaDesc || eventType}
-              icon={{ url: warningS }}
+              icon={{
+                url: tornadoWarningIcon.url,
+                anchor: tornadoWarningIcon.anchor
+              }}
+              optimized={false}
               opacity={markerOpacity}
+              zIndex={isWatch ? 400 : 500}
               onClick={(props, marker) => this.onMarkerClick(props, marker, {
                 title: eventType,
                 area: report.properties.areaDesc,
@@ -502,7 +570,7 @@ class MapTornadoReports extends Component {
           );
         })}
 
-        {/* 3. Live Spotter Touchdowns: Bouncing Pins */}
+        {/* 3. Live Spotter Touchdowns: Animated Swirling Vortex */}
         {!isHistoryMode && touchdowns.map((td, idx) => {
           const [lng, lat] = td.geometry.coordinates;
           const props = td.properties;
@@ -513,12 +581,12 @@ class MapTornadoReports extends Component {
             <Marker
               key={`touchdown-${idx}`}
               position={{ lat, lng }}
-              animation={google.maps.Animation.BOUNCE}
               title={`${props.city || ''}, ${props.state || ''}`}
               icon={{
-                url: tornadoS,
-                scaledSize: new google.maps.Size(32, 32)
+                url: getAnimatedTornadoURI('#dc2626'),
+                anchor: google ? new google.maps.Point(24, 46) : null
               }}
+              optimized={false}
               opacity={markerOpacity}
               onClick={(propsObj, marker) => this.onMarkerClick(propsObj, marker, {
                 title: 'Confirmed Tornado Touchdown',
@@ -530,7 +598,7 @@ class MapTornadoReports extends Component {
           );
         })}
 
-        {/* 4. Season Review Mode: Rolling 12-Month NWS DAT Touchdowns */}
+        {/* 4. Season Review Mode: Rolling 12-Month NWS DAT Touchdowns (EF-Colored Dots) */}
         {isHistoryMode && hist_tornadoes && hist_tornadoes.map((t) => {
           const efStyle = EF_STYLES[t.efScale] || EF_STYLES.EFU;
           const isSameDayNeighbor =
@@ -588,7 +656,7 @@ class MapTornadoReports extends Component {
         {/* 5B. Season Review Replay: Progressive Tapered Damage Swath */}
         {isHistoryMode && activeReplayStorm && activeSwathPolygon.length > 0 && (
           <Polygon
-            paths={activeSwathPolygon}
+            paths={activeReplayStorm.ghostSwath ? activeSwathPolygon : activeSwathPolygon}
             options={{
               fillColor: activeReplayStorm.efColor,
               fillOpacity: 0.32,
@@ -613,15 +681,17 @@ class MapTornadoReports extends Component {
           />
         )}
 
-        {/* 5D. Season Review Replay: Moving Vortex Marker (anchored at funnel tip) */}
-        {isHistoryMode && activeReplayStorm && vortexPosition && (
+        {/* 5D. Season Review Replay: Moving Animated Vortex Marker (fades out at lift-off) */}
+        {isHistoryMode && activeReplayStorm && vortexPosition && vortexOpacity > 0 && (
           <Marker
+            ref={el => { this.vortexMarkerRef = el; }}
             position={vortexPosition}
             icon={{
-              url: tornadoS,
-              scaledSize: new google.maps.Size(34, 34),
-              anchor: new google.maps.Point(17, 34)
+              url: getAnimatedTornadoURI(activeReplayStorm.efColor),
+              anchor: google ? new google.maps.Point(24, 46) : null
             }}
+            opacity={vortexOpacity}
+            optimized={false}
             zIndex={100}
           />
         )}

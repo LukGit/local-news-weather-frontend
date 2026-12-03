@@ -1,12 +1,11 @@
 import React, { Component } from 'react';
 import { Map as GoogleMap, Marker, GoogleApiWrapper, InfoWindow, Polyline, Polygon, Circle } from 'google-maps-react';
-import caneS from '../img/hts24.png';
-import caneM from '../img/hts32.png';
-import caneL from '../img/hts48.png';
-import caneLow from '../img/hts16.png';
 import { withRouter } from 'react-router-dom';
 import { getEstimatedWindRadii } from '../utils/cycloneRadii';
 import { fetchWindGridData, getWindBarbURI } from '../utils/windVectors';
+import { getAnimatedCycloneIcon } from '../utils/cycloneIcons';
+
+const DISSIPATION_FADE_STEPS = 36; // 36 ticks * 60ms (~2.16s) smooth dissipation at track end
 
 export class MapCaneReports extends Component {
   state = {
@@ -30,8 +29,12 @@ export class MapCaneReports extends Component {
     showHistInfo: false,
     histFrames: [],
     histFrameIndex: 0,
+    dissipationFadeStep: 0,
+    playheadOpacity: 1,
     mapBounds: null
   };
+
+  playheadMarkerRef = null;
 
   componentWillUnmount() {
     this._isMounted = false;
@@ -86,6 +89,12 @@ export class MapCaneReports extends Component {
     if (this.histInterval) {
       clearInterval(this.histInterval);
       this.histInterval = null;
+    }
+  };
+
+  syncPlayheadMarkerOpacity = (opacity) => {
+    if (this.playheadMarkerRef && this.playheadMarkerRef.marker) {
+      this.playheadMarkerRef.marker.setOpacity(opacity);
     }
   };
 
@@ -217,10 +226,6 @@ export class MapCaneReports extends Component {
     });
   };
 
-  /**
-   * Expands raw 6-hour IBTrACS fixes into smooth interpolated frames while
-   * keeping each frame locked to its parent observation's intensity & status.
-   */
   buildInterpolatedFrames = (storm) => {
     const rawNodes = [];
     storm.segments.forEach((seg, segIndex) => {
@@ -240,7 +245,6 @@ export class MapCaneReports extends Component {
     if (rawNodes.length === 0) return [];
     if (rawNodes.length === 1) return [rawNodes[0]];
 
-    // Adaptive frame budget: ~7s for short storms, ~14s for 31-day marathons like Nolo
     const totalFixes = rawNodes.length;
     const subSteps =
       totalFixes > 90 ? 2 :
@@ -253,7 +257,6 @@ export class MapCaneReports extends Component {
       const a = rawNodes[i];
       const b = rawNodes[i + 1];
 
-      // Shortest-path longitude delta across the International Date Line (±180°)
       let dLng = b.lng - a.lng;
       if (dLng > 180) dLng -= 360;
       if (dLng < -180) dLng += 360;
@@ -280,7 +283,6 @@ export class MapCaneReports extends Component {
       }
     }
 
-    // Push final terminal position
     frames.push(rawNodes[rawNodes.length - 1]);
     return frames;
   };
@@ -311,14 +313,18 @@ export class MapCaneReports extends Component {
 
     this.clearHistoryTimers();
 
-    this.setState({
-      selectedHistStorm: storm,
-      histFrames: frames,
-      histFrameIndex: 0,
-      mapBounds: bounds
-    });
+    this.setState(
+      {
+        selectedHistStorm: storm,
+        histFrames: frames,
+        histFrameIndex: 0,
+        dissipationFadeStep: 0,
+        playheadOpacity: 1,
+        mapBounds: bounds
+      },
+      () => this.syncPlayheadMarkerOpacity(1)
+    );
 
-    // Brief 600ms beat so mapBounds framing settles before the storm starts moving
     this.histStartTimeout = setTimeout(() => {
       if (!this._isMounted) return;
 
@@ -328,20 +334,50 @@ export class MapCaneReports extends Component {
           return;
         }
 
-        this.setState(prevState => {
-          if (!prevState.selectedHistStorm) {
-            this.clearHistoryTimers();
-            return null;
-          }
+        this.setState(
+          prevState => {
+            if (!prevState.selectedHistStorm) {
+              this.clearHistoryTimers();
+              return null;
+            }
 
-          const nextIndex = prevState.histFrameIndex + 1;
-          if (nextIndex < prevState.histFrames.length) {
-            return { histFrameIndex: nextIndex };
-          } else {
-            this.clearHistoryTimers();
-            return null;
+            const lastFrameIndex = prevState.histFrames.length - 1;
+
+            // Phase 1: Advance along the interpolated storm track
+            if (prevState.histFrameIndex < lastFrameIndex) {
+              return {
+                histFrameIndex: prevState.histFrameIndex + 1,
+                dissipationFadeStep: 0,
+                playheadOpacity: 1
+              };
+            }
+
+            // Phase 2: Gradually fade the cyclone icon to 0% opacity at dissipation
+            const nextFadeStep = prevState.dissipationFadeStep + 1;
+            const nextOpacity = Math.max(
+              0,
+              Number((1 - nextFadeStep / DISSIPATION_FADE_STEPS).toFixed(3))
+            );
+
+            if (nextFadeStep >= DISSIPATION_FADE_STEPS) {
+              this.clearHistoryTimers();
+              return {
+                histFrameIndex: lastFrameIndex,
+                dissipationFadeStep: DISSIPATION_FADE_STEPS,
+                playheadOpacity: 0
+              };
+            }
+
+            return {
+              histFrameIndex: lastFrameIndex,
+              dissipationFadeStep: nextFadeStep,
+              playheadOpacity: nextOpacity
+            };
+          },
+          () => {
+            this.syncPlayheadMarkerOpacity(this.state.playheadOpacity);
           }
-        });
+        );
       }, 60);
     }, 600);
   };
@@ -352,29 +388,14 @@ export class MapCaneReports extends Component {
       selectedHistStorm: null,
       histFrames: [],
       histFrameIndex: 0,
+      dissipationFadeStep: 0,
+      playheadOpacity: 1,
       mapBounds: null
     });
   };
 
   getHistIcon = (status) => {
-    let iconUrl = caneS;
-    let anchorPoint = this.props.google ? new this.props.google.maps.Point(12, 12) : null;
-
-    if (status === 'Hurricane') {
-      iconUrl = caneL;
-      anchorPoint = this.props.google ? new this.props.google.maps.Point(24, 24) : null;
-    } else if (status === 'Tropical Storm') {
-      iconUrl = caneM;
-      anchorPoint = this.props.google ? new this.props.google.maps.Point(16, 16) : null;
-    } else if (status === 'Low') {
-      iconUrl = caneLow;
-      anchorPoint = this.props.google ? new this.props.google.maps.Point(8, 8) : null;
-    }
-
-    return {
-      url: iconUrl,
-      anchor: anchorPoint
-    };
+    return getAnimatedCycloneIcon(status, this.props.google);
   };
 
   getSafeCenter = () => {
@@ -394,7 +415,7 @@ export class MapCaneReports extends Component {
 
   render() {
     const showActive = !this.props.hist_reports || this.props.hist_reports.length === 0;
-    const { selectedHistStorm, histFrames, histFrameIndex } = this.state;
+    const { selectedHistStorm, histFrames, histFrameIndex, playheadOpacity } = this.state;
     const currentFrame =
       selectedHistStorm && histFrames.length > 0
         ? histFrames[Math.min(histFrameIndex, histFrames.length - 1)]
@@ -484,24 +505,14 @@ export class MapCaneReports extends Component {
           );
         }).filter(Boolean)}
 
-        {/* 4. Active Storm Markers */}
+        {/* 4. Active Storm Markers (Animated Phase Icons) */}
         {showActive && this.props.c_reports && this.props.c_reports.map(r => {
-          let caneIcon = caneS;
-          let anchorPoint = this.props.google ? new this.props.google.maps.Point(12, 12) : null;
-
-          if (r.classification === "HU" || r.classification === "TY") {
-            caneIcon = caneL;
-            anchorPoint = this.props.google ? new this.props.google.maps.Point(24, 24) : null;
-          } else if (r.classification === "TS" || r.classification === "STS") {
-            caneIcon = caneM;
-            anchorPoint = this.props.google ? new this.props.google.maps.Point(16, 16) : null;
-          }
-
           return (
             <Marker
               key={`marker-${r.id}`}
               name={r.id}
-              icon={{ url: caneIcon, anchor: anchorPoint }}
+              icon={getAnimatedCycloneIcon(r.classification, this.props.google)}
+              optimized={false}
               position={{ lat: r.latitudeNumeric, lng: r.longitudeNumeric }}
               title={r.name}
               onClick={this.handleClick}
@@ -547,6 +558,7 @@ export class MapCaneReports extends Component {
               name={storm.id}
               position={{ lat: genesisCoord[0], lng: genesisCoord[1] }}
               icon={this.getHistIcon(firstSeg.status)}
+              optimized={false}
               title={storm.name}
               onClick={this.handleHistClick}
             />
@@ -557,7 +569,6 @@ export class MapCaneReports extends Component {
         {selectedHistStorm && currentFrame && selectedHistStorm.segments.slice(0, currentFrame.segIndex + 1).map((seg, idx) => {
           let path = [];
 
-          // Bridge cleanly from the previous segment's final point if coordinates do not overlap
           if (idx > 0) {
             const prevSeg = selectedHistStorm.segments[idx - 1];
             const prevLast = prevSeg.coordinates[prevSeg.coordinates.length - 1];
@@ -570,7 +581,6 @@ export class MapCaneReports extends Component {
           if (idx < currentFrame.segIndex) {
             seg.coordinates.forEach(c => path.push({ lat: c[0], lng: c[1] }));
           } else {
-            // Active segment: draw up to the current synoptic fix plus the interpolated playhead
             seg.coordinates
               .slice(0, currentFrame.rawPointIndex + 1)
               .forEach(c => path.push({ lat: c[0], lng: c[1] }));
@@ -606,12 +616,15 @@ export class MapCaneReports extends Component {
           );
         })}
 
-        {/* 4. THE PLAYHEAD MARKER (Stable key prevents flicker during 60ms glide) */}
-        {selectedHistStorm && currentFrame && (
+        {/* 4. THE PLAYHEAD MARKER (Animated Phase Transitions + Dissipation Fade-Out) */}
+        {selectedHistStorm && currentFrame && playheadOpacity > 0 && (
           <Marker
+            ref={el => { this.playheadMarkerRef = el; }}
             key={`playhead-${selectedHistStorm.id}`}
             position={{ lat: currentFrame.lat, lng: currentFrame.lng }}
             icon={this.getHistIcon(currentFrame.status)}
+            opacity={playheadOpacity}
+            optimized={false}
             clickable={false}
           />
         )}

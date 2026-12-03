@@ -1,11 +1,8 @@
 import React, { Component } from 'react';
 import { Map as GoogleMap, Marker, GoogleApiWrapper, InfoWindow, Polyline } from 'google-maps-react';
-import quakeS from '../img/quake24.png';
-import quakeM from '../img/quake36.png';
-import quakeL from '../img/quake48.png';
-import quakeX from '../img/quake64.png';
 import { withRouter } from 'react-router-dom';
 import plateData from '../data/tectonic-plates.json';
+import { getAnimatedEarthquakeIcon } from '../utils/seismicIcons';
 
 const DEFAULT_MAP_CENTER = { lat: 24.6405, lng: -93.9520 };
 
@@ -54,6 +51,9 @@ export class MapReports extends Component {
         centerGPS: nextCenter,
         recenterGPS: nextCenter
       });
+    }
+    if (prevProps.reports !== this.props.reports) {
+      this.setState({ staticRenderTime: Date.now() });
     }
   }
 
@@ -209,30 +209,27 @@ export class MapReports extends Component {
         onClick={this.onMapClick}
       >
         {this.props.reports.map((r, index) => {
-          let qIcon;
-          if (r.properties.mag < 5) {
-            qIcon = quakeS;
-          } else if (r.properties.mag < 6.5) {
-            qIcon = quakeM;
-          } else if (r.properties.mag < 7.5) {
-            qIcon = quakeL;
-          } else {
-            qIcon = quakeX;
-          }
-
-          const timePassedMs = this.state.staticRenderTime - r.properties.time;
-          const hoursPassed = Math.round(timePassedMs / (1000 * 60 * 60));
+          const timePassedMs = Math.max(0, this.state.staticRenderTime - r.properties.time);
+          const hoursPassed = timePassedMs / (1000 * 60 * 60);
           const calculatedOpacity = Math.max(0.25, 1 - (hoursPassed / 72));
-          const isBouncing = this.props.activeIndex === index;
+          const isPlayhead = this.props.activeIndex === index;
+
+          const quakeIcon = getAnimatedEarthquakeIcon(
+            r.properties.mag,
+            hoursPassed,
+            isPlayhead,
+            this.props.google
+          );
 
           return (
             <Marker
-              key={isBouncing ? `${r.id}-bounce` : r.id}
+              key={isPlayhead ? `${r.id}-playhead` : r.id}
               name={r.id}
-              icon={qIcon}
-              opacity={calculatedOpacity}
+              icon={{ url: quakeIcon.url, anchor: quakeIcon.anchor }}
+              optimized={!quakeIcon.isAnimated}
+              opacity={isPlayhead ? 1.0 : calculatedOpacity}
+              zIndex={isPlayhead ? 1000 : Math.round((r.properties.mag || 4) * 10)}
               position={r.cachedPosition}
-              animation={isBouncing ? window.google.maps.Animation.BOUNCE : null}
               title={r.properties.place}
               onClick={this.handleClick}
             />
