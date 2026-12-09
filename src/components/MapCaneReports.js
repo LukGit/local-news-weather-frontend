@@ -4,6 +4,14 @@ import { withRouter } from 'react-router-dom';
 import { getEstimatedWindRadii } from '../utils/cycloneRadii';
 import { fetchWindGridData, getWindBarbURI } from '../utils/windVectors';
 import { getAnimatedCycloneIcon } from '../utils/cycloneIcons';
+import {
+  fetchStormTrackSST,
+  fetchLivePointSST,
+  getSSTForDate,
+  CYCLONE_FUEL_THRESHOLD_C
+} from '../utils/oceanThermal';
+import { fetchFutureThermalCorridor } from '../utils/oceanThermal';
+
 
 const DISSIPATION_FADE_STEPS = 36; // 36 ticks * 60ms (~2.16s) smooth dissipation at track end
 
@@ -31,14 +39,20 @@ export class MapCaneReports extends Component {
     histFrameIndex: 0,
     dissipationFadeStep: 0,
     playheadOpacity: 1,
+    histSstByDay: null,
+    activeStormSst: null,
+    activeFutureCorridor: { slices: [], outline: [] },
     mapBounds: null
   };
 
   playheadMarkerRef = null;
+  corridorSliceRefs = [];
+  thermalPulsePhase = 0;
 
   componentWillUnmount() {
     this._isMounted = false;
     this.clearHistoryTimers();
+    this.stopThermalPulse();
   }
 
   componentDidMount() {
@@ -52,12 +66,17 @@ export class MapCaneReports extends Component {
 
     // Wipe active storm overlays/KMZ when switching to historical view
     if (currentHistCount > 0 && prevHistCount === 0) {
+      this.stopThermalPulse();
       if (this.activeKmlLayer) {
         this.activeKmlLayer.setMap(null);
         this.activeKmlLayer = null;
       }
-      if (this.state.selectedStorm || this.state.showInfo) {
-        this.setState({ selectedStorm: null, showInfo: false });
+      if (
+        this.state.selectedStorm ||
+        this.state.showInfo ||
+        (this.state.activeFutureCorridor && this.state.activeFutureCorridor?.slices?.length > 0)
+      ) {
+        this.setState({ selectedStorm: null, showInfo: false, activeFutureCorridor: { slices: [], outline: [] } });
       }
     }
 
@@ -146,6 +165,7 @@ export class MapCaneReports extends Component {
   };
 
   handleClick = (props, marker, e) => {
+    this.stopThermalPulse();
     const cane = this.props.c_reports.find(r => r.id === props.name);
     if (!cane) return;
 
@@ -222,9 +242,35 @@ export class MapCaneReports extends Component {
       hMarker: marker,
       showInfo: true,
       recenterGPS: { lat: cane.latitudeNumeric, lng: cane.longitudeNumeric },
-      selectedStorm: cane
+      selectedStorm: cane,
+      activeStormSst: null,
+      activeFutureCorridor: { slices: [], outline: [] }
     });
+    fetchLivePointSST(cane.latitudeNumeric, cane.longitudeNumeric)
+      .then((sst) => {
+        if (this._isMounted && this.state.selectedStorm?.id === cane.id) {
+          this.setState({ activeStormSst: sst });
+        }
+      })
+      .catch((err) => console.warn('Live cyclone SST fetch skipped:', err.message));
+    // Fetch future track thermal corridor if forecast track exists
+    const futurePath = this.props.futureTracks ? this.props.futureTracks[cane.id] : null;
+    if (futurePath && futurePath.length >= 2) {
+      fetchFutureThermalCorridor(futurePath)
+        .then((corridor) => {
+    if (this._isMounted && this.state.selectedStorm?.id === cane.id) {
+      this.setState({ activeFutureCorridor: corridor });
+      if (corridor?.slices?.length > 0) {
+        this.startThermalPulse();
+      } else {
+        this.stopThermalPulse();
+      }
+    }
+  })
+  .catch((err) => console.warn('Future thermal corridor skipped:', err.message));
+    }
   };
+  
 
   buildInterpolatedFrames = (storm) => {
     const rawNodes = [];
@@ -296,6 +342,13 @@ export class MapCaneReports extends Component {
       selectedStorm: null,
       showHistInfo: true
     });
+    fetchStormTrackSST(hStorm)
+    .then((sstByDay) => {
+      if (this._isMounted && this.state.selectedHistStorm?.id === hStorm.id) {
+        this.setState({ histSstByDay: sstByDay });
+      }
+    })
+    .catch((err) => console.warn('Historical SST fetch skipped:', err.message));
 
     this.startHistoryPlayback(hStorm);
   };
@@ -390,7 +443,8 @@ export class MapCaneReports extends Component {
       histFrameIndex: 0,
       dissipationFadeStep: 0,
       playheadOpacity: 1,
-      mapBounds: null
+      mapBounds: null,
+      histSstByDay: null
     });
   };
 
@@ -411,6 +465,90 @@ export class MapCaneReports extends Component {
     }
 
     return { lat: 24.6405, lng: -93.9520 };
+  };
+
+  startThermalPulse = () => {
+    if (this.thermalPulseTimer) return;
+    this.thermalPulsePhase = 0;
+    this.thermalPulseTimer = setInterval(() => {
+      if (!this._isMounted) return;
+      this.thermalPulsePhase = (this.thermalPulsePhase + 0.16) % (Math.PI * 200);
+
+      const slices = this.state.activeFutureCorridor?.slices || [];
+      slices.forEach((slice, idx) => {
+        const polyWrapper = this.corridorSliceRefs[idx];
+        if (polyWrapper && polyWrapper.polygon) {
+          const wave = Math.sin(this.thermalPulsePhase - idx * 0.28);
+          const opacity = slice.isFuel
+            ? 0.38 + 0.08 * wave   // Warm fuel: steady simmer (0.30 <-> 0.46)
+            : 0.27 + 0.17 * wave;  // Cool water: dramatic drain (0.10 <-> 0.44)
+          polyWrapper.polygon.setOptions({ fillOpacity: opacity });
+        }
+      });
+    }, 80);
+  };
+
+
+  stopThermalPulse = () => {
+  if (this.thermalPulseTimer) {
+    clearInterval(this.thermalPulseTimer);
+    this.thermalPulseTimer = null;
+  }
+  this.thermalPulsePhase = 0;
+};
+
+  renderOceanFuelGauge = (sst) => {
+    if (typeof sst !== 'number' || Number.isNaN(sst)) return null;
+
+    const minScale = 23.0;
+    const maxScale = 31.0;
+    const thresholdPct = ((CYCLONE_FUEL_THRESHOLD_C - minScale) / (maxScale - minScale)) * 100;
+    const sstPct = Math.max(0, Math.min(100, ((sst - minScale) / (maxScale - minScale)) * 100));
+    const diff = sst - CYCLONE_FUEL_THRESHOLD_C;
+    const isFuel = diff >= 0;
+
+    return (
+      <div style={{
+        margin: '8px 0 10px 0',
+        padding: '7px 8px',
+        backgroundColor: isFuel ? '#fffbeb' : '#eff6ff',
+        borderRadius: '5px',
+        border: `1px solid ${isFuel ? '#fde68a' : '#bfdbfe'}`
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px' }}>
+          <span style={{ fontWeight: '700', color: '#475569' }}>OCEAN FUEL</span>
+          <span style={{ fontWeight: '700', color: isFuel ? '#d97706' : '#2563eb' }}>
+            {sst.toFixed(1)}°C ({diff >= 0 ? `+${diff.toFixed(1)}` : diff.toFixed(1)}°C)
+          </span>
+        </div>
+
+        <div style={{ position: 'relative', height: '8px', backgroundColor: '#e2e8f0', borderRadius: '4px', overflow: 'hidden' }}>
+          <div style={{
+            position: 'absolute',
+            left: isFuel ? `${thresholdPct}%` : `${sstPct}%`,
+            width: `${Math.max(2, Math.abs(sstPct - thresholdPct))}%`,
+            top: 0,
+            bottom: 0,
+            backgroundColor: isFuel ? '#f59e0b' : '#3b82f6'
+          }} />
+          <div style={{
+            position: 'absolute',
+            left: `${thresholdPct}%`,
+            top: 0,
+            bottom: 0,
+            width: '2px',
+            backgroundColor: '#0f172a'
+          }} />
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#64748b', marginTop: '3px' }}>
+          <span>Cool (&lt;26.5°C)</span>
+          <span style={{ fontWeight: '600', color: isFuel ? '#b45309' : '#1d4ed8' }}>
+            {isFuel ? 'Fueling Intensification' : 'Below Fuel Threshold'}
+          </span>
+        </div>
+      </div>
+    );
   };
 
   render() {
@@ -448,6 +586,8 @@ export class MapCaneReports extends Component {
             this.setState({ showHistInfo: false });
             this.stopHistoryPlayback();
           }
+          this.setState({ activeFutureCorridor: { slices: [], outline: [] } })
+          this.stopThermalPulse()
         }}
         onZoomChanged={this.handleZoomChanged}
         onIdle={this.handleMapIdle}
@@ -489,6 +629,39 @@ export class MapCaneReports extends Component {
             />
           );
         }).filter(Boolean)}
+
+        {/* 2b. Future Track Thermal Fuel Corridor (Seamless Gradient + Latent Heat Pulse) */}
+        {(() => {
+          this.corridorSliceRefs = [];
+          return null;
+        })()}
+        {showActive && this.state.selectedStorm && this.state.activeFutureCorridor?.slices?.map((slice, idx) => (
+          <Polygon
+            key={`future-sst-${this.state.selectedStorm.id}-${idx}`}
+            ref={(el) => { this.corridorSliceRefs[idx] = el; }}
+            paths={slice.path}
+            strokeWeight={0}
+            fillColor={slice.fillColor}
+            fillOpacity={slice.isFuel ? 0.38 : 0.27}
+            clickable={false}
+            zIndex={1}
+          />
+        ))}
+
+
+        {showActive && this.state.selectedStorm && this.state.activeFutureCorridor?.outline?.length > 2 && (
+          <Polygon
+            key={`future-sst-outline-${this.state.selectedStorm.id}`}
+            paths={this.state.activeFutureCorridor.outline}
+            strokeColor="#475569"
+            strokeOpacity={0.35}
+            strokeWeight={1}
+            fillOpacity={0}
+            clickable={false}
+            zIndex={2}
+          />
+        )}
+
 
         {/* 3. Future Tracks */}
         {showActive && this.props.futureTracks && Object.keys(this.props.futureTracks).map(stormId => {
@@ -564,7 +737,6 @@ export class MapCaneReports extends Component {
             />
           );
         }).filter(Boolean)}
-
         {/* 3. HISTORICAL ISOLATED TRACK (Smooth Continuous Trailing Path) */}
         {selectedHistStorm && currentFrame && selectedHistStorm.segments.slice(0, currentFrame.segIndex + 1).map((seg, idx) => {
           let path = [];
@@ -678,7 +850,14 @@ export class MapCaneReports extends Component {
             <InfoWindow
               marker={this.state.hMarker}
               visible={this.state.showInfo && showActive}
-              onClose={() => this.setState({ showInfo: false, selectedStorm: null })}
+              onClose={() => {
+                this.stopThermalPulse();
+                this.setState({
+                  showInfo: false,
+                  selectedStorm: null,
+                  activeFutureCorridor: { slices: [], outline: [] }
+                });
+              }}
             >
               {this.state.selectedStorm ? (
                 <div style={{ width: '240px', padding: '4px', fontFamily: 'system-ui, sans-serif' }}>
@@ -686,6 +865,42 @@ export class MapCaneReports extends Component {
                     {this.state.caneName} <br />
                     <span style={{ fontSize: '13px', fontWeight: 'normal', color: '#555' }}>{this.state.caneClass}</span>
                   </h3>
+
+                  {this.renderOceanFuelGauge(this.state.activeStormSst)}
+
+                  {this.state.activeFutureCorridor && this.state.activeFutureCorridor?.slices?.length > 0 && (
+                    <div style={{
+                      margin: '0 0 10px 0',
+                      padding: '5px 7px',
+                      backgroundColor: '#f8fafc',
+                      borderRadius: '4px',
+                      border: '1px solid #e2e8f0',
+                      fontSize: '10px',
+                      color: '#475569'
+                    }}>
+                      <div style={{ fontWeight: '700', marginBottom: '4px', color: '#334155', textTransform: 'uppercase', letterSpacing: '0.02em' }}>
+                        Forecast Path Water Temp
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '4px' }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                          <span style={{ width: '8px', height: '8px', borderRadius: '2px', backgroundColor: '#3b82f6', opacity: 0.75, display: 'inline-block' }} />
+                          &lt;26.5°
+                        </span>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                          <span style={{ width: '8px', height: '8px', borderRadius: '2px', backgroundColor: '#facc15', opacity: 0.85, display: 'inline-block' }} />
+                          26.5°
+                        </span>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                          <span style={{ width: '8px', height: '8px', borderRadius: '2px', backgroundColor: '#f97316', opacity: 0.75, display: 'inline-block' }} />
+                          27.5°
+                        </span>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                          <span style={{ width: '8px', height: '8px', borderRadius: '2px', backgroundColor: '#b91c1c', opacity: 0.85, display: 'inline-block' }} />
+                          ≥28.5°
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', margin: '4px 0', fontSize: '14px' }}>
                     <span style={{ fontWeight: '600', color: '#555' }}>Intensity:</span>
@@ -762,37 +977,64 @@ export class MapCaneReports extends Component {
               if (seg.windSpeed > maxWind) maxWind = seg.windSpeed;
             });
 
+            // Compute recent wind change from the previous distinct synoptic fix
+            let windDelta = 0;
+            for (let i = histFrameIndex - 1; i >= 0; i--) {
+              if (histFrames[i].wind !== liveWind) {
+                windDelta = liveWind - histFrames[i].wind;
+                break;
+              }
+            }
+
+            const liveSst = getSSTForDate(this.state.histSstByDay, currentFrame.dateStr);
+
             return (
-              <div style={{ width: '240px', padding: '4px', fontFamily: 'system-ui, sans-serif' }}>
+              <div style={{ width: '250px', padding: '4px', fontFamily: 'system-ui, sans-serif' }}>
                 <h3 style={{ margin: '0 0 8px 0', paddingBottom: '6px', borderBottom: '1px solid #ddd', fontSize: '16px' }}>
                   {hStorm.name} <br />
                   <span style={{ fontSize: '13px', fontWeight: 'normal', color: '#555' }}>
-                    {hStorm.basin === 'NA' ? 'Atlantic' : hStorm.basin === 'EP' ? 'Eastern Pacific' : 'Western Pacific'} Basin
+                    {hStorm.basin === 'NA' ? 'Atlantic' : hStorm.basin === 'EP' ? 'Eastern Pacific' : 'Western Pacific'} Basin · {currentDate}
                   </span>
                 </h3>
 
+                {/* 1. OCEAN HEAT FUEL GAUGE (Cause) */}
+                {this.renderOceanFuelGauge(liveSst)}
+
+                {/* 2. STORM STRENGTH RESPONSE (Effect) */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '4px 0', fontSize: '14px' }}>
+                  <span style={{ fontWeight: '600', color: '#555' }}>Live Wind:</span>
+                  <span>
+                    <strong style={{ color: '#dc2626' }}>{liveWind > 0 ? `${liveWind} kt` : "Unknown"}</strong>
+                    {windDelta !== 0 && (
+                      <span style={{
+                        marginLeft: '6px',
+                        fontSize: '11px',
+                        fontWeight: '700',
+                        padding: '1px 5px',
+                        borderRadius: '3px',
+                        backgroundColor: windDelta > 0 ? '#fef2f2' : '#eff6ff',
+                        color: windDelta > 0 ? '#dc2626' : '#2563eb'
+                      }}>
+                        {windDelta > 0 ? `▲ +${windDelta}` : `▼ ${windDelta}`} kt
+                      </span>
+                    )}
+                  </span>
+                </div>
+
                 <div style={{ display: 'flex', justifyContent: 'space-between', margin: '4px 0', fontSize: '14px' }}>
-                  <span style={{ fontWeight: '600', color: '#555' }}>Current Status:</span>
+                  <span style={{ fontWeight: '600', color: '#555' }}>Phase:</span>
                   <span>{currentFrame.status}</span>
                 </div>
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', margin: '4px 0', fontSize: '14px' }}>
-                  <span style={{ fontWeight: '600', color: '#555' }}>Live Wind:</span>
-                  <span style={{ color: '#dc2626', fontWeight: 'bold' }}>{liveWind > 0 ? `${liveWind} knots` : "Unknown"}</span>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', margin: '4px 0', fontSize: '14px' }}>
-                  <span style={{ fontWeight: '600', color: '#555' }}>Live Date:</span>
-                  <span>{currentDate}</span>
-                </div>
-
-                <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px dashed #ccc', display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#777' }}>
-                  <span>Overall Peak:</span>
-                  <span>{maxWind > 0 ? `${maxWind} knots` : "Unknown"}</span>
+                <div style={{ marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed #ccc', display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#777' }}>
+                  <span>Season Peak:</span>
+                  <span>{maxWind > 0 ? `${maxWind} kt` : "Unknown"}</span>
                 </div>
               </div>
             );
           })() : <div />}
+
+          
         </InfoWindow>
       </GoogleMap>
     );

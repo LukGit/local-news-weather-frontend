@@ -253,8 +253,6 @@ fetchAllHurricaneData = () => {
       // 3. MERGE & RENDER
       // ==========================================
       const combinedStorms = noaaStorms.concat(hkoStorms);
-      
-      console.log("🤝 MERGED STORMS TO RENDER:", combinedStorms);
 
       // Dispatch to Redux
       this.props.addCaneReport(combinedStorms);

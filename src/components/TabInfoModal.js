@@ -14,20 +14,26 @@ const TAB_CONFIGS = {
       'Tectonic Fault Proximity: Clicking an earthquake marker highlights the nearest global plate boundary (Hugo Ahlenius / USGS PB2002 dataset) and calculates its spatial distance.'
     ]
   },
-  hurricane: {
+    hurricane: {
     title: 'Cyclone & Track Analysis Legend',
     color: 'orange',
-    sources: [{ name: 'NOAA NHC, HKO & IBTrACS', desc: 'Active Pacific/Atlantic advisories and historical global best-track climate data.' }],
+    sources: [
+      { name: 'NOAA NHC, HKO & IBTrACS', desc: 'Active Pacific/Atlantic advisories and historical global best-track climate data.' },
+      { name: 'Open-Meteo Marine', desc: 'Real-time and historical daily sea surface temperatures (SST) for thermodynamic cyclone fuel analysis.' }
+    ],
     rules: [
       'Classification Icons: Visual distinctions for Tropical Depressions, Tropical Storms, and Hurricanes.',
       'Track Vectors: Solid black paths indicate historical movement; red paths indicate official forecast trajectories.',
       'Uncertainty Cone: Shaded polygons map 3-to-5 day 67% probability margins for center-track error.',
       'Wind Field Coverage: Clicking a storm marker reveals 34, 50, and 64-knot wind boundaries using true NOAA telemetry or empirical models.',
       'Wind Vectors and Strengths: Zooming on a storm reveals local wind directions and speeds.',
+      'Ocean Fuel Gauge (26.5°C Threshold): Displays real-time or historical sea surface temperature in the storm info panel, measuring ocean heat surplus or deficit relative to the 26.5°C intensification threshold.',
+      'Forecast Thermal Corridor: Selecting an active storm shades its forecast path with a smooth SST gradient—simmering gold-to-crimson in fueling waters (≥26.5°C) and pulsing cool blue where thermal energy drops off (<26.5°C).',
       'Historical Playback: Click a past storm\'s genesis marker to isolate and animate its chronological path, color-coded by intensity phases.',
       'System Type Filter: Toggle box isolates major systems by suppressing Tropical Depressions.'
     ]
   },
+
   tornado: {
     title: 'Tornado & Severe Weather Legend',
     color: 'yellow',
